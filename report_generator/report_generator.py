@@ -623,7 +623,8 @@ def z_score_chart(workbook: xlsxwriter.Workbook, sheet: str, title: str, columns
     chart.set_y_axis({'name': 'Autocorr z-score', 'num_format': '0.0',
                       'major_gridlines': {'visible': True, 'line': {'color': '#D9D9D9', 'width': 0.75}}})
     chart.set_legend({'none': True} if len(columns) == 1 else {'position': 'top'})
-    chart.set_size({'width': 640, 'height': 380})
+    # Wider when there are many files, to keep the points apart
+    chart.set_size({'width': min(max(640, 14 * (last_row - first_row + 1)), 1600), 'height': 380})
     return chart
 
 
@@ -660,19 +661,22 @@ def deviation_chart(workbook: xlsxwriter.Workbook, title: str, x_name: str, cate
 def write_correlation_sheet(workbook: xlsxwriter.Workbook,
                             results: Dict[str, Dict[str, float]],
                             formats: Dict[str, xlsxwriter.format.Format]) -> None:
-    """Write the Correlation worksheet: autocorrelation z-scores, one row per file, and their charts."""
+    """
+    Write the Correlation worksheet: autocorrelation z-scores, one row per file, and their charts.
+    The charts are on the right of the table, so that their position does not depend on the number of files.
+    """
     sheet = 'Correlation'
     worksheet = workbook.add_worksheet(sheet)
     worksheet.set_column(0, 0, 6)
-    worksheet.set_column(1, 1, 26)
-    worksheet.set_column(2, 14, 11)
-    worksheet.freeze_panes(2, 2)
+    worksheet.set_column(1, 1, 22)
+    worksheet.set_column(2, 14, 9.5)
+    worksheet.freeze_panes(3, 2)
 
     # Headers
     worksheet.merge_range(0, 0, 0, 1, 'FILE', formats['merge'])
     worksheet.merge_range(0, 2, 0, 7, 'WHOLE BIT STREAM (z-score)', formats['merge'])
     worksheet.merge_range(0, 8, 0, 10, 'INTRANIBBLE (z-score)', formats['merge'])
-    worksheet.merge_range(0, 11, 0, 14, 'INTERNIBBLE, SAME BIT (z-score)', formats['merge'])
+    worksheet.merge_range(0, 11, 0, 14, 'INTERNIBBLE (z-score)', formats['merge'])
     worksheet.write(1, 0, 'No.', formats['title'])
     worksheet.write(1, 1, 'File', formats['title'])
     columns = {}
@@ -686,16 +690,16 @@ def write_correlation_sheet(workbook: xlsxwriter.Workbook,
         columns[key] = col
         worksheet.write(1, col, header, formats['title'])
         col += 1
-    worksheet.set_column(columns['xored_z'], columns['xored_z'], 15)
+    worksheet.set_column(columns['xored_z'], columns['xored_z'], 14)
     stream_keys = [key for key, _ in CORRELATION_STREAM_TESTS]
 
-    # Data rows, then the combination of all the files: the z-scores of independent files are N(0,1),
+    # Combination of all the files, then one row per file. The z-scores of independent files are N(0,1),
     # so their sum divided by sqrt(number of files) is N(0,1) too. It shows a small correlation common
     # to all the files, that no file shows alone
     n_files = len(results)
-    rows = [(number, name, result) for number, (name, result) in enumerate(results.items(), start=1)]
-    rows.append(('', 'All files combined',
-                 {key: sum(result[key] for result in results.values()) / math.sqrt(n_files) for key in columns}))
+    rows = [('', 'All files combined',
+             {key: sum(result[key] for result in results.values()) / math.sqrt(n_files) for key in columns})]
+    rows += [(number, name, result) for number, (name, result) in enumerate(results.items(), start=1)]
     for row, (number, name, result) in enumerate(rows, start=2):
         worksheet.write(row, 0, number, formats['passed'])
         worksheet.write_string(row, 1, name, None if number else formats['title'])
@@ -718,8 +722,8 @@ def write_correlation_sheet(workbook: xlsxwriter.Workbook,
         worksheet.write_string(row, 0, note, formats['note'])
         row += 1
 
-    # Charts, two per row
-    first, last = 2, n_files + 1
+    # Charts, one below the other
+    first, last = 3, n_files + 2
     charts = (
         ('Autocorrelation of the bit stream', CORRELATION_STREAM_TESTS[:2]),
         ('Autocorrelation of the XORed nibbles', CORRELATION_STREAM_TESTS[2:]),
@@ -728,7 +732,7 @@ def write_correlation_sheet(workbook: xlsxwriter.Workbook,
     )
     for i, (title, tests) in enumerate(charts):
         chart = z_score_chart(workbook, sheet, title, [(header, columns[key]) for key, header in tests], first, last)
-        worksheet.insert_chart(row + 1 + i // 2 * 20, i % 2 * 7, chart)
+        worksheet.insert_chart(3 + i * 20, 16, chart)
 
 
 def sign_test_limits(n_files: int) -> Tuple[int, int]:
@@ -753,62 +757,49 @@ def write_bit_patterns_sheet(workbook: xlsxwriter.Workbook,
     sheet = 'Bit Patterns'
     worksheet = workbook.add_worksheet(sheet)
     worksheet.set_column(0, 0, 6)
-    worksheet.set_column(1, 1, 26)
+    worksheet.set_column(1, 1, 22)
     worksheet.set_column(2, 17, 11)
-    worksheet.freeze_panes(2, 2)
+    worksheet.set_column(4, 6, 13)
     n_files = len(results)
 
-    # Occurrences of each nibble in each file, as distance from the expected ones in units of sigma
-    worksheet.merge_range(0, 0, 0, 1, 'FILE', formats['merge'])
-    worksheet.merge_range(0, 2, 0, 17, 'NIBBLES b4 b3 b2 b1: (OCCURRENCES - EXPECTED) / SIGMA', formats['merge'])
-    worksheet.write(1, 0, 'No.', formats['title'])
-    worksheet.write(1, 1, 'File', formats['title'])
-    deviations = {pattern: [] for pattern in NIBBLE_PATTERNS}  # in %, one per file
-    for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
-        worksheet.write_string(1, col, pattern, formats['title'])
-    for row, (name, result) in enumerate(results.items(), start=2):
-        worksheet.write(row, 0, row - 1, formats['passed'])
-        worksheet.write_string(row, 1, name)
-        expected = result['nibbles'] / 16
-        sigma = math.sqrt(expected * 15 / 16)
+    def write_nibble_headers(row: int, left: str, title: str) -> None:
+        worksheet.merge_range(row, 0, row, 1, left, formats['merge'])
+        worksheet.merge_range(row, 2, row, 17, title, formats['merge'])
         for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
-            residual = result[f'count_{pattern}'] - expected
-            deviations[pattern].append(residual / expected * 100)
-            write_z(worksheet, row, col, residual / sigma, formats)
+            worksheet.write_string(row + 1, col, pattern, formats['title'])
 
     # Sign test: without anomalies, the residuals of a nibble are negative in half of the files
+    write_nibble_headers(0, 'ALL FILES', 'NIBBLES b4 b3 b2 b1')
+    for row, header in enumerate(('Negative residuals', 'Status', 'Mean deviation (%)', 'Std. deviation (%)'), start=2):
+        worksheet.merge_range(row, 0, row, 1, header, formats['title'])
     low, high = sign_test_limits(n_files)
     highest = 0
-    summary_row = n_files + 3
-    for i, header in enumerate(('Negative residuals', 'Status', 'Mean deviation (%)', 'Std. deviation (%)')):
-        worksheet.write(summary_row + i, 1, header, formats['title'])
     for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
-        negative = sum(deviation < 0 for deviation in deviations[pattern])
+        deviations = [(result[f'count_{pattern}'] / (result['nibbles'] / 16) - 1) * 100 for result in results.values()]
+        negative = sum(deviation < 0 for deviation in deviations)
         anomalous = not low <= negative <= high
-        worksheet.write(summary_row, col, negative)
-        write_status(worksheet, summary_row + 1, col, 'Anomalous' if anomalous else 'Normal', anomalous, formats)
-        mean = statistics.mean(deviations[pattern])
-        spread = statistics.stdev(deviations[pattern]) if n_files > 1 else 0
+        mean = statistics.mean(deviations)
+        spread = statistics.stdev(deviations) if n_files > 1 else 0
         highest = max(highest, abs(mean) + spread)
-        worksheet.write(summary_row + 2, col, mean, formats['percent'])
-        worksheet.write(summary_row + 3, col, spread, formats['percent'])
+        worksheet.write(2, col, negative)
+        write_status(worksheet, 3, col, 'Anomalous' if anomalous else 'Normal', anomalous, formats)
+        worksheet.write(4, col, mean, formats['percent'])
+        worksheet.write(5, col, spread, formats['percent'])
 
-    row = summary_row + 5
-    for note in (
-        f'Negative residuals: number of files, out of {n_files}, where the nibble occurs less than expected. '
+    worksheet.write_string(
+        7, 0, f'Negative residuals: number of files, out of {n_files}, where the nibble occurs less than expected. '
         f'Anomalous: less than {low} or more than {high} (binomial distribution with p = 0.5, {SIGN_TEST_CL:.0%} CL).',
-        'Mean and standard deviation, over the files, of the deviation of the occurrences from the expected ones. '
-        f'Red: more than {CORRELATION_Z_THRESHOLD} sigma from the expectation.',
-    ):
-        worksheet.write_string(row, 0, note, formats['note'])
-        row += 1
+        formats['note'])
+    worksheet.write_string(
+        8, 0, 'Mean and standard deviation, over the files, of the deviation of the occurrences from the expected ones. '
+        f'In the tables below, red: more than {CORRELATION_Z_THRESHOLD} sigma from the expectation.', formats['note'])
 
-    # Occurrences of the pairs of adjacent bits, all the files together
-    pairs_row = row + 1
+    # Occurrences of the pairs of adjacent bits, all the files together (below the charts)
+    charts_row = 10
+    pairs_row = charts_row + 20
     worksheet.merge_range(pairs_row, 1, pairs_row, 6, 'PAIRS OF ADJACENT BITS, ALL FILES', formats['merge'])
     for col, header in enumerate(('Bits', 'Pattern', 'Occurrences', 'Deviation (%)', 'Sigma (%)', 'Dev. / sigma'), start=1):
         worksheet.write(pairs_row + 1, col, header, formats['title'])
-    worksheet.set_column(4, 6, 13)
     total = sum(result['nibbles'] for result in results.values())
     sigma = math.sqrt(3 / total) * 100  # sqrt(total * 1/4 * 3/4) / (total * 1/4)
     highest_pair = 0
@@ -829,16 +820,27 @@ def write_bit_patterns_sheet(workbook: xlsxwriter.Workbook,
             write_z(worksheet, row, 6, deviation / sigma, formats)
             row += 1
 
-    # Charts
-    mean_row = summary_row + 2
-    worksheet.insert_chart(row + 1, 0, deviation_chart(
+    worksheet.insert_chart(charts_row, 0, deviation_chart(
         workbook, 'Nibbles: mean and standard deviation over the files', 'Nibble (b4 b3 b2 b1)',
-        [sheet, 1, 2, 1, 17], [sheet, mean_row, 2, mean_row, 17], [sheet, mean_row + 1, 2, mean_row + 1, 17],
-        highest))
-    worksheet.insert_chart(row + 1, 7, deviation_chart(
+        [sheet, 1, 2, 1, 17], [sheet, 4, 2, 4, 17], [sheet, 5, 2, 5, 17], highest))
+    worksheet.insert_chart(charts_row, 8, deviation_chart(
         workbook, 'Pairs of adjacent bits, all files (error bars: 1 sigma)', 'Pair of bits',
         [sheet, first_pair, 1, row - 1, 2], [sheet, first_pair, 4, row - 1, 4], [sheet, first_pair, 5, row - 1, 5],
         highest_pair))
+
+    # Occurrences of each nibble in each file, as distance from the expected ones in units of sigma. This table
+    # is the last one, so that the position of the rest of the sheet does not depend on the number of files
+    row += 1
+    write_nibble_headers(row, 'FILE', 'NIBBLES b4 b3 b2 b1: (OCCURRENCES - EXPECTED) / SIGMA')
+    worksheet.write(row + 1, 0, 'No.', formats['title'])
+    worksheet.write(row + 1, 1, 'File', formats['title'])
+    for number, (name, result) in enumerate(results.items(), start=1):
+        worksheet.write(row + 1 + number, 0, number, formats['passed'])
+        worksheet.write_string(row + 1 + number, 1, name)
+        expected = result['nibbles'] / 16
+        for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
+            write_z(worksheet, row + 1 + number, col,
+                    (result[f'count_{pattern}'] - expected) / math.sqrt(expected * 15 / 16), formats)
 
 
 # ============================================================================
