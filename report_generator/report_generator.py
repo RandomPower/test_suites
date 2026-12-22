@@ -52,7 +52,7 @@ CORRELATION_Z_THRESHOLD = 3
 SIGN_TEST_CL = 0.99
 
 # Correlation tests: key in the result file, header of the column
-CORRELATION_STREAM_TESTS = (('lag1_z', 'Lag 1'), ('lag4_z', 'Lag 4'), ('xored_z', 'XORed nibbles'))
+CORRELATION_STREAM_TESTS = (('lag1_z', 'Lag 1'), ('lag4_z', 'Lag 4'), ('xored_z', 'Lag 1 after XOR'))
 CORRELATION_INTRA_TESTS = (('intra_b1b2_z', 'b1-b2'), ('intra_b2b3_z', 'b2-b3'), ('intra_b3b4_z', 'b3-b4'))
 CORRELATION_INTER_TESTS = (('inter_b1_z', 'b1'), ('inter_b2_z', 'b2'), ('inter_b3_z', 'b3'), ('inter_b4_z', 'b4'))
 NIBBLE_PATTERNS = tuple(f'{n:04b}' for n in range(16))
@@ -690,7 +690,7 @@ def write_correlation_sheet(workbook: xlsxwriter.Workbook,
         columns[key] = col
         worksheet.write(1, col, header, formats['title'])
         col += 1
-    worksheet.set_column(columns['xored_z'], columns['xored_z'], 14)
+    worksheet.set_column(columns['xored_z'], columns['xored_z'], 16)
     stream_keys = [key for key, _ in CORRELATION_STREAM_TESTS]
 
     # Combination of all the files, then one row per file. The z-scores of independent files are N(0,1),
@@ -715,7 +715,7 @@ def write_correlation_sheet(workbook: xlsxwriter.Workbook,
         f'z > 0: the bits differ more often than expected. Failure (red): |z| > {CORRELATION_Z_THRESHOLD}.',
         'Nibble = b4 b3 b2 b1, where b1 is the least significant bit. Lag 1 compares all the adjacent bits of the stream '
         '(3/4 in the same nibble, 1/4 across two nibbles), Lag 4 all the bits with the same bit of the next nibble.',
-        'XORed nibbles: Lag 1 on the XOR of each nibble with the next one. Intranibble: adjacent bits of the same nibble. '
+        'Lag 1 after XOR: Lag 1 on the XOR of each nibble with the next one. Intranibble: adjacent bits of the same nibble. '
         'Internibble: a bit and the same bit of the next nibble.',
         'All files combined: sum of the z-scores / sqrt(number of files).',
     ):
