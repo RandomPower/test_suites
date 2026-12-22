@@ -445,7 +445,7 @@ def write_detailed_analysis_sheet(worksheet: xlsxwriter.worksheet.Worksheet,
         
         # Header
         worksheet.merge_range(0, start_col, 0, start_col + 6, 
-                            f'Set {i + 1} - Crush & Alphabit', formats['merge'])
+                            f'{set_dir.replace("set_", "Set ")} - Crush & Alphabit', formats['merge'])
         
         # Column headers
         worksheet.write(1, start_col, 'Test ID', formats['title'])
@@ -750,8 +750,8 @@ def generate_report() -> None:
             'IID': iid_results.get(bin_name, TestResult())
         }
     
-    # Find set directories
-    set_dirs = [d for d in os.listdir('.') if d.startswith('set') and os.path.isdir(d)]
+    # Find set directories, in natural order (set_2 before set_10)
+    set_dirs = natsort.natsorted(d for d in os.listdir('.') if d.startswith('set') and os.path.isdir(d))
     
     # Create Excel workbook
     workbook = xlsxwriter.Workbook(f'{report_name}.xlsx')
