@@ -1,5 +1,5 @@
 # NIST and TestU01 Libraries
-Repo containing an automatic procedure to run the NIST test suite and TestU01 with creation of a final analysis Excel report
+Repo containing an automatic procedure to run the NIST test suite, TestU01, the IID validation and the correlation tests with creation of a final analysis Excel report
 
 ## Components and versions
 - `nist_tests/`: NIST STS 2.1.2, imported unchanged in the commit tagged `nist-sts-2.1.2`, plus our changes
@@ -7,6 +7,8 @@ Repo containing an automatic procedure to run the NIST test suite and TestU01 wi
 - `rap_testu01/`: our TestU01 runner. TestU01 1.2.3 itself is downloaded by CMake at a fixed upstream commit.
 - `external/IID_validation`: git submodule with the IID validation procedure (NIST SP 800-90B permutation tests),
   pinned to a release of IID_validation (currently v1.1.0). The tests run with its compiled Rust backend.
+- `correlation_tests/`: correlations between the bits of the same nibble and of consecutive nibbles, and occurrences of
+  the bit patterns: C++ port of the MATLAB code by Massimo Caccia. See `correlation_tests/README.md`.
 - `report_generator/`: builds the final Excel report.
 
 ## Installation
@@ -42,9 +44,11 @@ The generated executables will be moved into /usr/local/bin/test_lib/ and will h
     │   └── templates/
     ├── IID_validation/
     ├── testu01
+    ├── correlation
     ├── report_generator
     ├── raptests
     ├── run_iid.sh
+    ├── run_correlation.sh
     └── runtests.sh
 ```
 
@@ -107,6 +111,10 @@ main_workspace/
     │   ├── file1.txt
     │   ├── file2.txt
     │   └── filexx..
+    ├── correlation_results/
+    │   ├── file1.txt
+    │   ├── file2.txt
+    │   └── filexx..
     ├── output_logs/
     │   ├── runtests.log
     │   └── ...
@@ -115,15 +123,17 @@ main_workspace/
 
 The folder "nist_results" is generated automatically by the script.
 Each "set_n" folder is generated automatically based on the number of binary files to test (one set corresponds to 20 files), and will contain 96 crush test .txt files (one for each test) and an alphabit-results.txt.
-The "rabbit_results" is generated automatically and will contain one .txt file for each binary file tested.
+The "rabbit_results" is generated automatically and will contain one .txt file for each binary file tested, and so will "correlation_results".
 
 The report excel will be generated automatically at the end of the tests.
-The "output_logs" folder contains the logs of each test suite (`runtests.log`, `nist.log`, `testu01.log`, `iid.log`)
+The "output_logs" folder contains the logs of each test suite (`runtests.log`, `nist.log`, `testu01.log`, `iid.log`,
+`correlation.log`)
 and one IID log per binary file.
 
 The IID tests run up to 5 files at a time, splitting the cores among them (`IID_MAX_JOBS` and `IID_CORES`
 change these numbers); the NIST tests run one file per core (`NIST_CORES`, see `nist_tests/README.MD`), and so
-do the TestU01 Rabbit tests (`TESTU01_CORES`). When two runs share the server, give each one half of the cores,
+do the TestU01 Rabbit tests (`TESTU01_CORES`) and the correlation tests (`CORRELATION_CORES`), which take about one
+second per file. When two runs share the server, give each one half of the cores,
 e.g. `NIST_CORES=32 IID_CORES=32 TESTU01_CORES=32 raptests`.
 
 Each $NISTFOLDER contains the results of a specific binary file.

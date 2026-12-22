@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the NIST STS, the TestU01 runner and the report generator and installs
-# them, together with the IID validation procedure, in /usr/local/bin/test_lib.
+# Builds the NIST STS, the TestU01 runner, the correlation tests and the report generator
+# and installs them, together with the IID validation procedure, in /usr/local/bin/test_lib.
 # Admin rights (sudo) are needed to copy the files into /usr/local/bin.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -33,6 +33,10 @@ rsync -a nist_tests/templates test_lib/nist/
 # Compile the TestU01 library and test runner (TestU01 is downloaded and built by CMake)
 rap_testu01/builder.sh
 
+# Compile the correlation tests
+make -C correlation_tests
+cp correlation_tests/correlation test_lib/
+
 # Set environment and create report generator
 (cd report_generator && chmod +x build.sh && ./build.sh)
 cp report_generator/dist/report_generator test_lib/
@@ -49,7 +53,7 @@ cp rap_testu01/build/src/rap_testu01 test_lib/testu01
 } > test_lib/VERSION
 
 # Give run permissions to the scripts
-chmod +x test_lib/runtests.sh test_lib/run_iid.sh test_lib/raptests
+chmod +x test_lib/runtests.sh test_lib/run_iid.sh test_lib/run_correlation.sh test_lib/raptests
 
 # rsync -a run with sudo keeps the owner of test_lib (the current user),
 # so the steps below do not need sudo

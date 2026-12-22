@@ -5,6 +5,8 @@ nist_tests/assess
 
 rap_testu01/build/
 
+correlation_tests/correlation
+
 report_generator/.venv/
 report_generator/build/
 report_generator/dist/
@@ -13,5 +15,6 @@ report_generator/report_generator.spec
 # Build outputs copied into test_lib by install.sh
 test_lib/nist/
 test_lib/testu01
+test_lib/correlation
 test_lib/report_generator
 test_lib/VERSION

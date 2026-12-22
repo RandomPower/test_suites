@@ -1,5 +1,5 @@
 #!/bin/bash
-# raptests: runs the randomness test suites (NIST STS, TestU01, IID validation)
+# raptests: runs the randomness tests (NIST STS, TestU01, IID validation, correlation)
 # on the .bin files in ./binaries (or ./bins) and creates the Excel report.
 #
 # Run it from the folder that contains binaries/. By default the tests start in
