@@ -1,5 +1,5 @@
 """
-Parser for TESTU01 and NIST test outputs.
+Parser for TESTU01, NIST, IID and correlation test outputs.
 Checks if random bit streams are compliant by analyzing test results.
 Generates an Excel report with categorized results.
 """
@@ -10,6 +10,7 @@ import os
 import re
 import math
 import socket
+import statistics
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +31,7 @@ NIST_PATH = 'nist_results/'
 NIST_SUBDIR = '/AlgorithmTesting/finalAnalysisReport.txt'
 RABBIT_PATH = 'rabbit_results/'
 IID_PATH = 'iid_results/'
+CORRELATION_PATH = 'correlation_results/'
 RUN_INFO_PATH = 'output_logs/run_info.txt'
 RUNTESTS_LOG_PATH = 'output_logs/runtests.log'
 BINARIES_DIRS = ('binaries', 'bins')
@@ -46,6 +48,14 @@ PASSED_TESTS = ' All tests were passed\n'
 NIST_SIGMA_THRESHOLD = 3.18
 NIST_EXPECTATION_RATE = 0.99
 NIST_FAILURE_RATE = 0.01
+CORRELATION_Z_THRESHOLD = 3
+SIGN_TEST_CL = 0.99
+
+# Correlation tests: key in the result file, header of the column
+CORRELATION_STREAM_TESTS = (('lag1_z', 'Lag 1'), ('lag4_z', 'Lag 4'), ('xored_z', 'XORed nibbles'))
+CORRELATION_INTRA_TESTS = (('intra_b1b2_z', 'b1-b2'), ('intra_b2b3_z', 'b2-b3'), ('intra_b3b4_z', 'b3-b4'))
+CORRELATION_INTER_TESTS = (('inter_b1_z', 'b1'), ('inter_b2_z', 'b2'), ('inter_b3_z', 'b3'), ('inter_b4_z', 'b4'))
+NIBBLE_PATTERNS = tuple(f'{n:04b}' for n in range(16))
 
 # Excel formatting
 EXCEL_COL_WIDTH = 15
@@ -198,6 +208,18 @@ def parse_iid_results() -> Dict[str, TestResult]:
         results[bin_name] = result
     
     return results
+
+
+# ============================================================================
+# CORRELATION TEST PARSING
+# ============================================================================
+
+def parse_correlation_results() -> Dict[str, Dict[str, float]]:
+    """Parse the results of the correlation tests, in natural order of the file names."""
+    if not os.path.isdir(CORRELATION_PATH):
+        return {}
+    paths = natsort.natsorted(Path(CORRELATION_PATH).glob('*.txt'), key=lambda path: path.stem)
+    return {path.stem: {key: float(value) for key, value in read_key_values(str(path)).items()} for path in paths}
 
 
 # ============================================================================
@@ -390,7 +412,14 @@ def create_excel_formats(workbook: xlsxwriter.Workbook) -> Dict[str, xlsxwriter.
             'align': 'center',
             'valign': 'vcenter',
             'font_color': 'red'
-        })
+        }),
+        'z': workbook.add_format({'num_format': '0.00'}),
+        'z_failed': workbook.add_format({'num_format': '0.00', 'bold': 1, 'font_color': 'red'}),
+        'passed': workbook.add_format({'align': 'center'}),
+        'failed': workbook.add_format({'align': 'center', 'bold': 1, 'font_color': 'red'}),
+        'percent': workbook.add_format({'num_format': '0.0000'}),
+        'count': workbook.add_format({'num_format': '#,##0'}),
+        'note': workbook.add_format({'italic': 1, 'font_color': '#595959'})
     }
 
 
@@ -558,6 +587,258 @@ def write_iid_sheet(worksheet: xlsxwriter.worksheet.Worksheet,
         else:
             worksheet.write(row, 1, "No IID test performed")
 
+
+# ============================================================================
+# CORRELATION SHEETS
+# ============================================================================
+
+def write_z(worksheet: xlsxwriter.worksheet.Worksheet, row: int, col: int, z: float,
+            formats: Dict[str, xlsxwriter.format.Format]) -> None:
+    """Write a z-score, in red when it is over the threshold."""
+    worksheet.write_number(row, col, z, formats['z_failed' if abs(z) > CORRELATION_Z_THRESHOLD else 'z'])
+
+
+def write_status(worksheet: xlsxwriter.worksheet.Worksheet, row: int, col: int, status: str, failed: bool,
+                 formats: Dict[str, xlsxwriter.format.Format]) -> None:
+    """Write the result of a test, in red when it is failed."""
+    worksheet.write_string(row, col, status, formats['failed' if failed else 'passed'])
+
+
+def z_score_chart(workbook: xlsxwriter.Workbook, sheet: str, title: str, columns: List[Tuple[str, int]],
+                  first_row: int, last_row: int) -> xlsxwriter.chart.Chart:
+    """Line chart of the z-scores of each file, one series for each (name, column)."""
+    chart = workbook.add_chart({'type': 'line'})
+    for (name, col), color in zip(columns, ('#0072BD', '#D62728', '#2CA02C', '#9467BD')):
+        chart.add_series({
+            'name': name,
+            'categories': [sheet, first_row, 0, last_row, 0],
+            'values': [sheet, first_row, col, last_row, col],
+            'line': {'color': color, 'width': 1.25},
+            'marker': {'type': 'circle', 'size': 5, 'border': {'color': color}, 'fill': {'color': color}},
+        })
+    chart.set_title({'name': title, 'name_font': {'size': 13}, 'overlay': False})
+    # The horizontal axis is drawn at z = 0
+    chart.set_x_axis({'name': 'File no.', 'label_position': 'low', 'major_tick_mark': 'none',
+                      'line': {'color': 'red', 'width': 1.5, 'dash_type': 'dash'}})
+    chart.set_y_axis({'name': 'Autocorr z-score', 'num_format': '0.0',
+                      'major_gridlines': {'visible': True, 'line': {'color': '#D9D9D9', 'width': 0.75}}})
+    chart.set_legend({'none': True} if len(columns) == 1 else {'position': 'top'})
+    chart.set_size({'width': 640, 'height': 380})
+    return chart
+
+
+def deviation_chart(workbook: xlsxwriter.Workbook, title: str, x_name: str, categories: List, values: List,
+                    errors: List, highest: float) -> xlsxwriter.chart.Chart:
+    """
+    Bar chart of the deviations from the expected occurrences, with their error bars.
+    highest is the largest distance from zero of the end of an error bar.
+    """
+    # Excel does not consider the error bars when it chooses the limits of the axis
+    magnitude = 10 ** math.floor(math.log10(highest)) if highest > 0 else 1
+    limit = magnitude * next(factor for factor in (1, 2, 4, 6, 8, 10) if factor * magnitude >= highest)
+    chart = workbook.add_chart({'type': 'column'})
+    error_range = '=' + xlsxwriter.utility.xl_range_formula(*errors)
+    chart.add_series({
+        'categories': categories,
+        'values': values,
+        'fill': {'color': '#0072BD'},
+        'gap': 60,
+        'y_error_bars': {'type': 'custom', 'plus_values': error_range, 'minus_values': error_range,
+                         'line': {'color': '#404040', 'width': 1}},
+    })
+    chart.set_title({'name': title, 'name_font': {'size': 13}, 'overlay': False})
+    chart.set_x_axis({'name': x_name, 'label_position': 'low', 'major_tick_mark': 'none',
+                      'line': {'color': '#404040', 'width': 1}})
+    chart.set_y_axis({'name': 'Deviation from expectation (%)', 'num_format': '0.0###',
+                      'min': -limit, 'max': limit, 'major_unit': limit / 4,
+                      'major_gridlines': {'visible': True, 'line': {'color': '#D9D9D9', 'width': 0.75}}})
+    chart.set_legend({'none': True})
+    chart.set_size({'width': 640, 'height': 380})
+    return chart
+
+
+def write_correlation_sheet(workbook: xlsxwriter.Workbook,
+                            results: Dict[str, Dict[str, float]],
+                            formats: Dict[str, xlsxwriter.format.Format]) -> None:
+    """Write the Correlation worksheet: autocorrelation z-scores, one row per file, and their charts."""
+    sheet = 'Correlation'
+    worksheet = workbook.add_worksheet(sheet)
+    worksheet.set_column(0, 0, 6)
+    worksheet.set_column(1, 1, 26)
+    worksheet.set_column(2, 14, 11)
+    worksheet.freeze_panes(2, 2)
+
+    # Headers
+    worksheet.merge_range(0, 0, 0, 1, 'FILE', formats['merge'])
+    worksheet.merge_range(0, 2, 0, 7, 'WHOLE BIT STREAM (z-score)', formats['merge'])
+    worksheet.merge_range(0, 8, 0, 10, 'INTRANIBBLE (z-score)', formats['merge'])
+    worksheet.merge_range(0, 11, 0, 14, 'INTERNIBBLE, SAME BIT (z-score)', formats['merge'])
+    worksheet.write(1, 0, 'No.', formats['title'])
+    worksheet.write(1, 1, 'File', formats['title'])
+    columns = {}
+    col = 2
+    for key, header in CORRELATION_STREAM_TESTS:
+        columns[key] = col
+        worksheet.write(1, col, header, formats['title'])
+        worksheet.write(1, col + 1, 'Status', formats['title'])
+        col += 2
+    for key, header in CORRELATION_INTRA_TESTS + CORRELATION_INTER_TESTS:
+        columns[key] = col
+        worksheet.write(1, col, header, formats['title'])
+        col += 1
+    worksheet.set_column(columns['xored_z'], columns['xored_z'], 15)
+    stream_keys = [key for key, _ in CORRELATION_STREAM_TESTS]
+
+    # Data rows, then the combination of all the files: the z-scores of independent files are N(0,1),
+    # so their sum divided by sqrt(number of files) is N(0,1) too. It shows a small correlation common
+    # to all the files, that no file shows alone
+    n_files = len(results)
+    rows = [(number, name, result) for number, (name, result) in enumerate(results.items(), start=1)]
+    rows.append(('', 'All files combined',
+                 {key: sum(result[key] for result in results.values()) / math.sqrt(n_files) for key in columns}))
+    for row, (number, name, result) in enumerate(rows, start=2):
+        worksheet.write(row, 0, number, formats['passed'])
+        worksheet.write_string(row, 1, name, None if number else formats['title'])
+        for key, col in columns.items():
+            write_z(worksheet, row, col, result[key], formats)
+            if key in stream_keys:
+                failed = abs(result[key]) > CORRELATION_Z_THRESHOLD
+                write_status(worksheet, row, col + 1, 'Failure' if failed else 'Success', failed, formats)
+
+    row = n_files + 4
+    for note in (
+        'z = (2 * different - n) / sqrt(n), where different is the number of pairs of bits that differ, out of n. '
+        f'z > 0: the bits differ more often than expected. Failure (red): |z| > {CORRELATION_Z_THRESHOLD}.',
+        'Nibble = b4 b3 b2 b1, where b1 is the least significant bit. Lag 1 compares all the adjacent bits of the stream '
+        '(3/4 in the same nibble, 1/4 across two nibbles), Lag 4 all the bits with the same bit of the next nibble.',
+        'XORed nibbles: Lag 1 on the XOR of each nibble with the next one. Intranibble: adjacent bits of the same nibble. '
+        'Internibble: a bit and the same bit of the next nibble.',
+        'All files combined: sum of the z-scores / sqrt(number of files).',
+    ):
+        worksheet.write_string(row, 0, note, formats['note'])
+        row += 1
+
+    # Charts, two per row
+    first, last = 2, n_files + 1
+    charts = (
+        ('Autocorrelation of the bit stream', CORRELATION_STREAM_TESTS[:2]),
+        ('Autocorrelation of the XORed nibbles', CORRELATION_STREAM_TESTS[2:]),
+        ('Intranibble correlation: adjacent bits', CORRELATION_INTRA_TESTS),
+        ('Internibble correlation: same bit of consecutive nibbles', CORRELATION_INTER_TESTS),
+    )
+    for i, (title, tests) in enumerate(charts):
+        chart = z_score_chart(workbook, sheet, title, [(header, columns[key]) for key, header in tests], first, last)
+        worksheet.insert_chart(row + 1 + i // 2 * 20, i % 2 * 7, chart)
+
+
+def sign_test_limits(n_files: int) -> Tuple[int, int]:
+    """
+    Lowest and highest number of files with a negative residual compatible with a fair coin: the quantiles
+    1 - SIGN_TEST_CL and SIGN_TEST_CL of the binomial distribution (icdf('Binomial', ...) in MATLAB).
+    """
+    def quantile(probability: float) -> int:
+        cumulative = 0
+        for k in range(n_files + 1):
+            cumulative += math.comb(n_files, k)
+            if cumulative / 2 ** n_files >= probability:
+                return k
+        return n_files
+    return quantile(1 - SIGN_TEST_CL), quantile(SIGN_TEST_CL)
+
+
+def write_bit_patterns_sheet(workbook: xlsxwriter.Workbook,
+                             results: Dict[str, Dict[str, float]],
+                             formats: Dict[str, xlsxwriter.format.Format]) -> None:
+    """Write the Bit Patterns worksheet: occurrences of the nibbles and of the pairs of adjacent bits."""
+    sheet = 'Bit Patterns'
+    worksheet = workbook.add_worksheet(sheet)
+    worksheet.set_column(0, 0, 6)
+    worksheet.set_column(1, 1, 26)
+    worksheet.set_column(2, 17, 11)
+    worksheet.freeze_panes(2, 2)
+    n_files = len(results)
+
+    # Occurrences of each nibble in each file, as distance from the expected ones in units of sigma
+    worksheet.merge_range(0, 0, 0, 1, 'FILE', formats['merge'])
+    worksheet.merge_range(0, 2, 0, 17, 'NIBBLES b4 b3 b2 b1: (OCCURRENCES - EXPECTED) / SIGMA', formats['merge'])
+    worksheet.write(1, 0, 'No.', formats['title'])
+    worksheet.write(1, 1, 'File', formats['title'])
+    deviations = {pattern: [] for pattern in NIBBLE_PATTERNS}  # in %, one per file
+    for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
+        worksheet.write_string(1, col, pattern, formats['title'])
+    for row, (name, result) in enumerate(results.items(), start=2):
+        worksheet.write(row, 0, row - 1, formats['passed'])
+        worksheet.write_string(row, 1, name)
+        expected = result['nibbles'] / 16
+        sigma = math.sqrt(expected * 15 / 16)
+        for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
+            residual = result[f'count_{pattern}'] - expected
+            deviations[pattern].append(residual / expected * 100)
+            write_z(worksheet, row, col, residual / sigma, formats)
+
+    # Sign test: without anomalies, the residuals of a nibble are negative in half of the files
+    low, high = sign_test_limits(n_files)
+    highest = 0
+    summary_row = n_files + 3
+    for i, header in enumerate(('Negative residuals', 'Status', 'Mean deviation (%)', 'Std. deviation (%)')):
+        worksheet.write(summary_row + i, 1, header, formats['title'])
+    for col, pattern in enumerate(NIBBLE_PATTERNS, start=2):
+        negative = sum(deviation < 0 for deviation in deviations[pattern])
+        anomalous = not low <= negative <= high
+        worksheet.write(summary_row, col, negative)
+        write_status(worksheet, summary_row + 1, col, 'Anomalous' if anomalous else 'Normal', anomalous, formats)
+        mean = statistics.mean(deviations[pattern])
+        spread = statistics.stdev(deviations[pattern]) if n_files > 1 else 0
+        highest = max(highest, abs(mean) + spread)
+        worksheet.write(summary_row + 2, col, mean, formats['percent'])
+        worksheet.write(summary_row + 3, col, spread, formats['percent'])
+
+    row = summary_row + 5
+    for note in (
+        f'Negative residuals: number of files, out of {n_files}, where the nibble occurs less than expected. '
+        f'Anomalous: less than {low} or more than {high} (binomial distribution with p = 0.5, {SIGN_TEST_CL:.0%} CL).',
+        'Mean and standard deviation, over the files, of the deviation of the occurrences from the expected ones. '
+        f'Red: more than {CORRELATION_Z_THRESHOLD} sigma from the expectation.',
+    ):
+        worksheet.write_string(row, 0, note, formats['note'])
+        row += 1
+
+    # Occurrences of the pairs of adjacent bits, all the files together
+    pairs_row = row + 1
+    worksheet.merge_range(pairs_row, 1, pairs_row, 6, 'PAIRS OF ADJACENT BITS, ALL FILES', formats['merge'])
+    for col, header in enumerate(('Bits', 'Pattern', 'Occurrences', 'Deviation (%)', 'Sigma (%)', 'Dev. / sigma'), start=1):
+        worksheet.write(pairs_row + 1, col, header, formats['title'])
+    worksheet.set_column(4, 6, 13)
+    total = sum(result['nibbles'] for result in results.values())
+    sigma = math.sqrt(3 / total) * 100  # sqrt(total * 1/4 * 3/4) / (total * 1/4)
+    highest_pair = 0
+    first_pair = row = pairs_row + 2
+    # The patterns are written with the most significant bit on the left: b1 is the last character
+    for bits, start in (('b2 b1', 2), ('b3 b2', 1), ('b4 b3', 0)):
+        for pair in ('00', '01', '10', '11'):
+            occurrences = sum(result[f'count_{pattern}'] for result in results.values()
+                              for pattern in NIBBLE_PATTERNS if pattern[start:start + 2] == pair)
+            deviation = (occurrences / (total / 4) - 1) * 100
+            highest_pair = max(highest_pair, abs(deviation) + sigma)
+            # Bits only on the first row of the group: Excel then groups the labels of the chart
+            worksheet.write(row, 1, bits if pair == '00' else '')
+            worksheet.write_string(row, 2, pair)
+            worksheet.write(row, 3, occurrences, formats['count'])
+            worksheet.write(row, 4, deviation, formats['percent'])
+            worksheet.write(row, 5, sigma, formats['percent'])
+            write_z(worksheet, row, 6, deviation / sigma, formats)
+            row += 1
+
+    # Charts
+    mean_row = summary_row + 2
+    worksheet.insert_chart(row + 1, 0, deviation_chart(
+        workbook, 'Nibbles: mean and standard deviation over the files', 'Nibble (b4 b3 b2 b1)',
+        [sheet, 1, 2, 1, 17], [sheet, mean_row, 2, mean_row, 17], [sheet, mean_row + 1, 2, mean_row + 1, 17],
+        highest))
+    worksheet.insert_chart(row + 1, 7, deviation_chart(
+        workbook, 'Pairs of adjacent bits, all files (error bars: 1 sigma)', 'Pair of bits',
+        [sheet, first_pair, 1, row - 1, 2], [sheet, first_pair, 4, row - 1, 4], [sheet, first_pair, 5, row - 1, 5],
+        highest_pair))
 
 
 # ============================================================================
@@ -738,6 +1019,7 @@ def generate_report() -> None:
     nist_results = parse_nist_results()
     rabbit_results = parse_rabbit_results()
     iid_results = parse_iid_results()
+    correlation_results = parse_correlation_results()
     
     # Combine results by bin
     all_bins = set(nist_results.keys()) | set(rabbit_results.keys()) | set(iid_results.keys())
@@ -770,6 +1052,10 @@ def generate_report() -> None:
     
     wrks3 = workbook.add_worksheet('IID Details')
     write_iid_sheet(wrks3, bins, formats)
+    
+    if correlation_results:
+        write_correlation_sheet(workbook, correlation_results, formats)
+        write_bit_patterns_sheet(workbook, correlation_results, formats)
     
     workbook.close()
     print(f"Report generated: {report_name}.xlsx")
