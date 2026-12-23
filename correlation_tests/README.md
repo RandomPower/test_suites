@@ -39,4 +39,5 @@ differ more often than expected. The test fails if |z| > 3.
 - the sign test: for each nibble, the number of files where it occurs less than expected. It is anomalous outside the
   1% - 99% quantiles of the binomial distribution with p = 0.5 (5 - 15 for 20 files);
 - the occurrences of the pairs of adjacent bits. They are counted on the whole files, while the MATLAB code uses the
-  first 1% of each file.
+  first 1% of each file. Deviation and sigma are in % of all the nibbles, `sqrt(p * (1 - p) / N) * 100` with p = 1/4: the
+  formula that the MATLAB code uses for the nibbles (`StdDV`).

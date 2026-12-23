@@ -418,6 +418,7 @@ def create_excel_formats(workbook: xlsxwriter.Workbook) -> Dict[str, xlsxwriter.
         'passed': workbook.add_format({'align': 'center'}),
         'failed': workbook.add_format({'align': 'center', 'bold': 1, 'font_color': 'red'}),
         'percent': workbook.add_format({'num_format': '0.0000'}),
+        'small_percent': workbook.add_format({'num_format': '0.000000'}),
         'count': workbook.add_format({'num_format': '#,##0'}),
         'note': workbook.add_format({'italic': 1, 'font_color': '#595959'})
     }
@@ -628,8 +629,8 @@ def z_score_chart(workbook: xlsxwriter.Workbook, sheet: str, title: str, columns
     return chart
 
 
-def deviation_chart(workbook: xlsxwriter.Workbook, title: str, x_name: str, categories: List, values: List,
-                    errors: List, highest: float) -> xlsxwriter.chart.Chart:
+def deviation_chart(workbook: xlsxwriter.Workbook, title: str, x_name: str, y_name: str, categories: List,
+                    values: List, errors: List, highest: float) -> xlsxwriter.chart.Chart:
     """
     Bar chart of the deviations from the expected occurrences, with their error bars.
     highest is the largest distance from zero of the end of an error bar.
@@ -650,7 +651,7 @@ def deviation_chart(workbook: xlsxwriter.Workbook, title: str, x_name: str, cate
     chart.set_title({'name': title, 'name_font': {'size': 13}, 'overlay': False})
     chart.set_x_axis({'name': x_name, 'label_position': 'low', 'major_tick_mark': 'none',
                       'line': {'color': '#404040', 'width': 1}})
-    chart.set_y_axis({'name': 'Deviation from expectation (%)', 'num_format': '0.0###',
+    chart.set_y_axis({'name': y_name, 'num_format': '0.0#####',
                       'min': -limit, 'max': limit, 'major_unit': limit / 4,
                       'major_gridlines': {'visible': True, 'line': {'color': '#D9D9D9', 'width': 0.75}}})
     chart.set_legend({'none': True})
@@ -759,7 +760,7 @@ def write_bit_patterns_sheet(workbook: xlsxwriter.Workbook,
     worksheet.set_column(0, 0, 6)
     worksheet.set_column(1, 1, 22)
     worksheet.set_column(2, 17, 11)
-    worksheet.set_column(4, 6, 13)
+    worksheet.set_column(3, 6, 14)
     n_files = len(results)
 
     def write_nibble_headers(row: int, left: str, title: str) -> None:
@@ -791,17 +792,23 @@ def write_bit_patterns_sheet(workbook: xlsxwriter.Workbook,
         f'Anomalous: less than {low} or more than {high} (binomial distribution with p = 0.5, {SIGN_TEST_CL:.0%} CL).',
         formats['note'])
     worksheet.write_string(
-        8, 0, 'Mean and standard deviation, over the files, of the deviation of the occurrences from the expected ones. '
-        f'In the tables below, red: more than {CORRELATION_Z_THRESHOLD} sigma from the expectation.', formats['note'])
+        8, 0, 'Mean and standard deviation, over the files, of the deviation of the occurrences from the expected ones, '
+        'in % of the expected ones.', formats['note'])
+    worksheet.write_string(
+        9, 0, 'Pairs: Deviation = occurrences / N * 100 - 25 and Sigma = sqrt(p * (1 - p) / N) * 100, with p = 1/4 and N the '
+        f'number of nibbles of all the files. Red, in the tables: more than {CORRELATION_Z_THRESHOLD} sigma from the '
+        'expectation.', formats['note'])
 
     # Occurrences of the pairs of adjacent bits, all the files together (below the charts)
-    charts_row = 10
+    charts_row = 11
     pairs_row = charts_row + 20
     worksheet.merge_range(pairs_row, 1, pairs_row, 6, 'PAIRS OF ADJACENT BITS, ALL FILES', formats['merge'])
     for col, header in enumerate(('Bits', 'Pattern', 'Occurrences', 'Deviation (%)', 'Sigma (%)', 'Dev. / sigma'), start=1):
         worksheet.write(pairs_row + 1, col, header, formats['title'])
     total = sum(result['nibbles'] for result in results.values())
-    sigma = math.sqrt(3 / total) * 100  # sqrt(total * 1/4 * 3/4) / (total * 1/4)
+    # Deviation and sigma in % of all the nibbles, as DecValFrac - p*100 and StdDV in the MATLAB code
+    probability = 1 / 4
+    sigma = math.sqrt(probability * (1 - probability) / total) * 100
     highest_pair = 0
     first_pair = row = pairs_row + 2
     # The patterns are written with the most significant bit on the left: b1 is the last character
@@ -809,22 +816,24 @@ def write_bit_patterns_sheet(workbook: xlsxwriter.Workbook,
         for pair in ('00', '01', '10', '11'):
             occurrences = sum(result[f'count_{pattern}'] for result in results.values()
                               for pattern in NIBBLE_PATTERNS if pattern[start:start + 2] == pair)
-            deviation = (occurrences / (total / 4) - 1) * 100
+            deviation = (occurrences / total - probability) * 100
             highest_pair = max(highest_pair, abs(deviation) + sigma)
             # Bits only on the first row of the group: Excel then groups the labels of the chart
             worksheet.write(row, 1, bits if pair == '00' else '')
             worksheet.write_string(row, 2, pair)
             worksheet.write(row, 3, occurrences, formats['count'])
-            worksheet.write(row, 4, deviation, formats['percent'])
-            worksheet.write(row, 5, sigma, formats['percent'])
+            worksheet.write(row, 4, deviation, formats['small_percent'])
+            worksheet.write(row, 5, sigma, formats['small_percent'])
             write_z(worksheet, row, 6, deviation / sigma, formats)
             row += 1
 
     worksheet.insert_chart(charts_row, 0, deviation_chart(
         workbook, 'Nibbles: mean and standard deviation over the files', 'Nibble (b4 b3 b2 b1)',
+        'Deviation from expectation (%)',
         [sheet, 1, 2, 1, 17], [sheet, 4, 2, 4, 17], [sheet, 5, 2, 5, 17], highest))
     worksheet.insert_chart(charts_row, 8, deviation_chart(
         workbook, 'Pairs of adjacent bits, all files (error bars: 1 sigma)', 'Pair of bits',
+        'Occurrences (% of the nibbles) - 25',
         [sheet, first_pair, 1, row - 1, 2], [sheet, first_pair, 4, row - 1, 4], [sheet, first_pair, 5, row - 1, 5],
         highest_pair))
 
