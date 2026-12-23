@@ -16,6 +16,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED True)
 #   automake 1.10. Git does not keep file timestamps, so make sometimes
 #   decides they are out of date and tries to regenerate them, which fails
 #   if a newer autoconf is installed. They never need regenerating.
+# - MKDIR_P: configure only accepts the GNU mkdir. Ubuntu uses another one
+#   (uutils) since 25.10: configure then falls back to ./install-sh, which is
+#   not executable in the repository, and the installation fails.
 # - Static libraries: the executable does not depend on .so files left in
 #   the build directory.
 # ---------------------------------------------------------------------------
@@ -38,7 +41,7 @@ ExternalProject_Add(testu01_ext
     UPDATE_DISCONNECTED TRUE
     BUILD_IN_SOURCE TRUE
     CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=<INSTALL_DIR> --disable-shared
-                      CC=${CMAKE_C_COMPILER} "CFLAGS=-O2 -std=gnu11"
+                      CC=${CMAKE_C_COMPILER} "CFLAGS=-O2 -std=gnu11" "MKDIR_P=mkdir -p"
     BUILD_COMMAND make -j${NPROC} ${TESTU01_NOREGEN}
     INSTALL_COMMAND make install ${TESTU01_NOREGEN}
     BUILD_BYPRODUCTS ${TESTU01_INSTALL}/lib/libtestu01.a
