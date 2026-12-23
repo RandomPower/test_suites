@@ -374,7 +374,6 @@ void myThreadFun(int test_id)
 	default:
 		break;
 	}
-	return NULL;
 }
 
 void readHexDigitsInBinaryFormat(FILE *fp)
